@@ -2,7 +2,7 @@ import { Entity } from '../../../common/domain/entity.js';
 import { Result } from '../../../common/domain/result.js';
 import { Money } from '../value-objects/money.vo.js';
 import { Currency } from '../value-objects/currency.vo.js';
-import { AccountFrozenError, InsufficientFundsError } from '../exceptions/ledger.exceptions.js';
+import { AccountFrozenError, CurrencyMismatchError, InsufficientFundsError, ValidationDomainError } from '../exceptions/ledger.exceptions.js';
 import { Entry } from './entry.entity.js';
 
 export type AccountType = 'ASSET' | 'LIABILITY' | 'EQUITY' | 'REVENUE' | 'EXPENSE';
@@ -81,9 +81,7 @@ export class Account extends Entity<AccountProps> {
 
     if (!this.currency.equals(entry.amount.currency)) {
       return Result.fail(
-        new Error(
-          `Currency mismatch: Account ${this.id} is ${this.currency.code}, entry amount is ${entry.amount.currency.code}`
-        )
+        new CurrencyMismatchError(this.currency.code, entry.amount.currency.code)
       );
     }
 
@@ -143,14 +141,35 @@ export class Account extends Entity<AccountProps> {
     id: string
   ): Result<Account> {
     if (!props.code || props.code.trim().length === 0) {
-      return Result.fail(new Error('Account code is required.'));
+      return Result.fail(new ValidationDomainError('Account code is required.'));
     }
 
     if (!props.name || props.name.trim().length === 0) {
-      return Result.fail(new Error('Account name is required.'));
+      return Result.fail(new ValidationDomainError('Account name is required.'));
+    }
+
+    const validTypes: AccountType[] = ['ASSET', 'LIABILITY', 'EQUITY', 'REVENUE', 'EXPENSE'];
+    if (!validTypes.includes(props.type)) {
+      return Result.fail(new ValidationDomainError(`Invalid account type: ${props.type}`));
+    }
+
+    const status = props.status ?? 'ACTIVE';
+    const validStatuses: AccountStatus[] = ['ACTIVE', 'FROZEN', 'CLOSED'];
+    if (!validStatuses.includes(status)) {
+      return Result.fail(new ValidationDomainError(`Invalid account status: ${status}`));
     }
 
     const balance = props.initialBalance ?? Money.zero(props.currency);
+    if (!balance.currency.equals(props.currency)) {
+      return Result.fail(new CurrencyMismatchError(props.currency.code, balance.currency.code));
+    }
+
+    const allowNegativeBalance = props.allowNegativeBalance ?? false;
+    if (!allowNegativeBalance && balance.isNegative()) {
+      return Result.fail(
+        new ValidationDomainError('Initial balance cannot be negative when allowNegativeBalance is false.')
+      );
+    }
 
     const account = new Account(
       {
@@ -159,8 +178,8 @@ export class Account extends Entity<AccountProps> {
         type: props.type,
         currency: props.currency,
         balance,
-        status: props.status ?? 'ACTIVE',
-        allowNegativeBalance: props.allowNegativeBalance ?? false,
+        status,
+        allowNegativeBalance,
         version: props.version ?? 0,
         createdAt: props.createdAt ?? new Date(),
         updatedAt: props.updatedAt ?? new Date(),

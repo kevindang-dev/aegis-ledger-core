@@ -1,0 +1,270 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AegisLedger — Bảng Điều Khiển Kiểm Thử Sổ Cái Kép</title>
+  <link rel="stylesheet" href="/workbench/styles.css" />
+</head>
+<body>
+  <!-- TOP INVARIANT & HEALTH BAR -->
+  <header class="topbar">
+    <div class="topbar-brand">
+      <div class="brand-logo">Æ</div>
+      <div>
+        <h1>AegisLedger <span class="badge-sub">Core Engine v1.0</span></h1>
+        <p class="subtitle" data-i18n="subtitle">Sổ cái Kép · Khóa Bi quan ACID · Sandbox Chống Trùng Lặp</p>
+      </div>
+    </div>
+
+    <div class="invariant-bar">
+      <div class="metric-pill" id="health-pill">
+        <span class="dot dot-warn" id="health-dot"></span>
+        <span class="metric-label">PostgreSQL</span>
+        <strong id="health-status" data-i18n="healthChecking">Đang kiểm tra...</strong>
+      </div>
+
+      <div class="metric-pill">
+        <span class="metric-label" data-i18n="totalDebits">Tổng Nợ (Debits)</span>
+        <strong id="total-debits" class="mono">0</strong>
+      </div>
+
+      <div class="metric-pill">
+        <span class="metric-label" data-i18n="totalCredits">Tổng Có (Credits)</span>
+        <strong id="total-credits" class="mono">0</strong>
+      </div>
+
+      <div class="invariant-badge balanced" id="invariant-badge">BALANCED</div>
+
+      <button class="btn btn-ghost btn-sm" id="btn-refresh-all" data-i18n="syncBtn" title="Refresh">
+        ↻ Đồng bộ
+      </button>
+
+      <div class="lang-switch" role="group" aria-label="Language switch">
+        <button type="button" class="lang-btn active" id="btn-lang-vi" data-lang="vi">VI</button>
+        <button type="button" class="lang-btn" id="btn-lang-en" data-lang="en">EN</button>
+      </div>
+    </div>
+  </header>
+
+  <!-- MAIN TWO-COLUMN WORKBENCH -->
+  <main class="workbench-layout">
+    <!-- LEFT COLUMN: 5 FUNCTIONAL TEST LABS -->
+    <div class="labs-column">
+
+      <!-- SECTION 1: ACCOUNTS & LEDGER INVARIANT -->
+      <section class="card" id="section-accounts">
+        <div class="card-header">
+          <div>
+            <h2 data-i18n="sec1Title">1. Quản lý Tài khoản &amp; Kiểm toán Cân đối</h2>
+            <p class="card-desc" data-i18n="sec1Desc">Quản lý hệ thống tài khoản, kiểm tra số dư thực tế hoặc khởi tạo nhanh 4 tài khoản mẫu.</p>
+          </div>
+          <button class="btn btn-primary" id="btn-seed-demo" data-i18n="seedDemoBtn">
+            ⚡ Khởi tạo 4 Tài khoản Mẫu (1-Click)
+          </button>
+        </div>
+
+        <form class="inline-form" id="form-create-account">
+          <div class="field">
+            <label data-i18n="lblCode">Mã TK</label>
+            <input type="text" id="acc-code" placeholder="VD: 2050" required />
+          </div>
+          <div class="field field-grow">
+            <label data-i18n="lblAccName">Tên tài khoản</label>
+            <input type="text" id="acc-name" placeholder="VD: Ví User C" required />
+          </div>
+          <div class="field">
+            <label data-i18n="lblType">Loại</label>
+            <select id="acc-type">
+              <option value="ASSET">ASSET</option>
+              <option value="LIABILITY" selected>LIABILITY</option>
+              <option value="EQUITY">EQUITY</option>
+              <option value="REVENUE">REVENUE</option>
+              <option value="EXPENSE">EXPENSE</option>
+            </select>
+          </div>
+          <div class="field">
+            <label data-i18n="lblCurrency">Tiền tệ</label>
+            <select id="acc-currency">
+              <option value="USD">USD</option>
+              <option value="EUR">EUR</option>
+              <option value="GBP">GBP</option>
+              <option value="JPY">JPY</option>
+            </select>
+          </div>
+          <div class="field">
+            <label data-i18n="lblInitial">Số dư đầu (đơn vị nhỏ nhất)</label>
+            <input type="text" id="acc-initial" value="0" />
+          </div>
+          <div class="field field-check">
+            <label class="checkbox-label">
+              <input type="checkbox" id="acc-allow-negative" />
+              <span data-i18n="lblAllowNeg">Cho phép số dư âm</span>
+            </label>
+          </div>
+          <button type="submit" class="btn btn-secondary" data-i18n="createAccBtn">+ Tạo Tài khoản</button>
+        </form>
+
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th data-i18n="thCode">Mã</th>
+                <th data-i18n="thName">Tên tài khoản</th>
+                <th data-i18n="thType">Loại</th>
+                <th data-i18n="thCurrency">Tiền tệ</th>
+                <th class="num" data-i18n="thBalance">Số dư</th>
+                <th class="num" data-i18n="thMinor">Đơn vị nhỏ nhất</th>
+                <th data-i18n="thStatus">Trạng thái / Ver</th>
+                <th data-i18n="thActions">Thao tác</th>
+              </tr>
+            </thead>
+            <tbody id="accounts-tbody">
+              <tr><td colspan="8" class="empty-row" data-i18n="noAccounts">Chưa có tài khoản nào. Hãy bấm "Khởi tạo 4 Tài khoản Mẫu (1-Click)" để bắt đầu.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- SECTION 2 & 3: DOUBLE-ENTRY LAB & IDEMPOTENCY TESTER -->
+      <section class="card" id="section-tx-lab">
+        <div class="card-header">
+          <div>
+            <h2 data-i18n="sec2Title">2. Trình Tạo Giao dịch Ghi sổ kép &amp; 3. Bộ Test Idempotency</h2>
+            <p class="card-desc" data-i18n="sec2Desc">Tạo bút toán nhiều chân, cố tình bắn dữ liệu lỗi và kiểm chứng chống trừ tiền lặp / xung đột payload.</p>
+          </div>
+          <div class="live-balance-chip" id="builder-balance-chip">Nợ: 0 | Có: 0</div>
+        </div>
+
+        <div class="preset-toolbar">
+          <span class="toolbar-label" data-i18n="presetsLbl">Mẫu nhanh:</span>
+          <button type="button" class="btn btn-chip" id="btn-preset-2leg" data-i18n="preset2Leg">⇄ Chuyển tiền thường (2 chân)</button>
+          <button type="button" class="btn btn-chip" id="btn-preset-3leg" data-i18n="preset3Leg">✂ Chuyển tiền tách phí sàn (3 chân)</button>
+          <span class="toolbar-divider">|</span>
+          <span class="toolbar-label danger-text" data-i18n="faultLbl">Bắn dữ liệu lỗi:</span>
+          <button type="button" class="btn btn-danger-outline" id="btn-fault-unbalanced" data-i18n="faultUnbalanced">⚠ Lệch Nợ/Có</button>
+          <button type="button" class="btn btn-danger-outline" id="btn-fault-negative" data-i18n="faultNegative">⚠ Số tiền âm</button>
+          <button type="button" class="btn btn-danger-outline" id="btn-fault-overdraft" data-i18n="faultOverdraft">⚠ Vượt quá số dư</button>
+          <button type="button" class="btn btn-danger-outline" id="btn-fault-currency" data-i18n="faultCurrency">⚠ Khác tiền tệ</button>
+        </div>
+
+        <form id="form-post-tx">
+          <div class="tx-meta-row">
+            <div class="field field-grow">
+              <label data-i18n="lblTxDesc">Mô tả giao dịch</label>
+              <input type="text" id="tx-description" value="Chuyển tiền kèm phí sàn" required />
+            </div>
+            <div class="field field-grow">
+              <label data-i18n="lblIdempKey">Header Idempotency-Key</label>
+              <div class="input-with-btn">
+                <input type="text" id="tx-idempotency-key" class="mono" required />
+                <button type="button" class="btn btn-ghost btn-sm" id="btn-gen-idemp" data-i18n="newUuidBtn">Tạo UUID</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="entries-list" id="entries-container"></div>
+
+          <div class="tx-actions-row">
+            <button type="button" class="btn btn-ghost" id="btn-add-entry" data-i18n="addLegBtn">+ Thêm dòng bút toán</button>
+            <button type="submit" class="btn btn-primary" data-i18n="postTxBtn">Ghi sổ Giao dịch →</button>
+          </div>
+        </form>
+
+        <!-- IDEMPOTENCY LAB PANEL -->
+        <div class="idempotency-panel" id="idempotency-panel">
+          <div class="idemp-info">
+            <span class="badge-tag" data-i18n="idempBadge">Khu vực 3 · Kiểm thử Idempotency</span>
+            <span id="idemp-last-summary" data-i18n="idempEmptyHint">Gửi 1 giao dịch thành công để mở khóa 2 nút test Replay &amp; Payload Conflict.</span>
+          </div>
+          <div class="idemp-buttons">
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-idemp-replay" disabled data-i18n="replayBtn">
+              ↻ Bắn lại đúng Key &amp; Payload (Replay Test)
+            </button>
+            <button type="button" class="btn btn-warning btn-sm" id="btn-idemp-conflict" disabled data-i18n="conflictBtn">
+              ⚡ Bắn lại đúng Key nhưng ĐỔI số tiền (Conflict Test)
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- SECTION 4: CONCURRENCY & DEADLOCK STRESS TESTER -->
+      <section class="card" id="section-concurrency">
+        <div class="card-header">
+          <div>
+            <h2 data-i18n="sec4Title">4. Bộ Test Bắn Song Song (Chống Race Condition &amp; Deadlock)</h2>
+            <p class="card-desc" data-i18n="sec4Desc">Gửi đồng thời nhiều request qua Promise.all để kiểm chứng Pessimistic Lock &amp; thứ tự khóa tài khoản.</p>
+          </div>
+        </div>
+
+        <div class="inline-form">
+          <div class="field field-grow">
+            <label data-i18n="lblSrcAcc">Tài khoản nguồn (Rút/Ghi Nợ)</label>
+            <select id="conc-source-acc"></select>
+          </div>
+          <div class="field field-grow">
+            <label data-i18n="lblDstAcc">Tài khoản đích (Nhận/Ghi Có)</label>
+            <select id="conc-dest-acc"></select>
+          </div>
+          <div class="field">
+            <label data-i18n="lblConcAmt">Số tiền / Request (minor)</label>
+            <input type="text" id="conc-amount" value="20000" class="mono" />
+          </div>
+          <div class="field">
+            <label data-i18n="lblConcCount">Số Request song song</label>
+            <input type="number" id="conc-count" value="10" min="2" max="50" />
+          </div>
+        </div>
+
+        <div class="conc-buttons">
+          <button type="button" class="btn btn-danger" id="btn-conc-doublespend" data-i18n="btnDoubleSpend">
+            🔥 Kịch bản 1: Tấn công Double-Spend (Rút tiền vượt số dư đồng thời)
+          </button>
+          <button type="button" class="btn btn-primary" id="btn-conc-deadlock" data-i18n="btnDeadlock">
+            🔀 Kịch bản 2: Chuyển chéo A ↔ B Song Song (Chống Deadlock)
+          </button>
+        </div>
+
+        <div id="conc-results" class="conc-results hidden"></div>
+      </section>
+
+      <!-- SECTION 5: TRANSACTION JOURNAL & REVERSAL LAB -->
+      <section class="card" id="section-journal">
+        <div class="card-header">
+          <div>
+            <h2 data-i18n="sec5Title">5. Sổ cái Giao dịch &amp; Kiểm thử Đảo Bút toán (Reversal)</h2>
+            <p class="card-desc" data-i18n="sec5Desc">Xem nhật ký bút toán bất biến (append-only), tạo bút toán đảo ngược và test chặn Double Reversal.</p>
+          </div>
+          <button class="btn btn-ghost btn-sm" id="btn-refresh-txs" data-i18n="refreshJournalBtn">↻ Tải lại Sổ cái</button>
+        </div>
+
+        <div id="journal-list" class="journal-list">
+          <div class="empty-row" data-i18n="noTxs">Chưa có giao dịch nào được ghi nhận.</div>
+        </div>
+      </section>
+    </div>
+
+    <!-- RIGHT COLUMN: SECTION 6 LIVE HTTP & AUDIT INSPECTOR -->
+    <aside class="inspector-column">
+      <div class="inspector-card">
+        <div class="inspector-header">
+          <div>
+            <h2 data-i18n="sec6Title">6. Khung Soi HTTP &amp; Audit Trực tiếp</h2>
+            <p class="card-desc" data-i18n="sec6Desc">Theo dõi Headers, Request JSON, HTTP Status và Latency (ms) theo thời gian thực</p>
+          </div>
+          <button class="btn btn-ghost btn-sm" id="btn-clear-logs" data-i18n="clearBtn">Xóa log</button>
+        </div>
+
+        <div class="inspector-active" id="inspector-active">
+          <div class="empty-row" data-i18n="inspectorEmpty">Thực hiện thao tác bất kỳ bên trái để soi request/response HTTP.</div>
+        </div>
+
+        <div class="inspector-history-header"><span data-i18n="historyTitle">Lịch sử Request</span> (<span id="log-count">0</span>)</div>
+        <div class="inspector-history" id="inspector-history"></div>
+      </div>
+    </aside>
+  </main>
+
+  <script src="/workbench/app.js"></script>
+</body>
+</html>

@@ -3,7 +3,11 @@ import { Currency } from '../../../src/ledger/domain/value-objects/currency.vo.j
 import { Money } from '../../../src/ledger/domain/value-objects/money.vo.js';
 import { Entry } from '../../../src/ledger/domain/entities/entry.entity.js';
 import { Transaction } from '../../../src/ledger/domain/entities/transaction.entity.js';
-import { UnbalancedTransactionError } from '../../../src/ledger/domain/exceptions/ledger.exceptions.js';
+import {
+  UnbalancedTransactionError,
+  TransactionAlreadyReversedError,
+  CannotReverseReversalError,
+} from '../../../src/ledger/domain/exceptions/ledger.exceptions.js';
 
 describe('Transaction Aggregate Root & Double-Entry Invariants', () => {
   const USD = Currency.USD();
@@ -168,5 +172,16 @@ describe('Transaction Aggregate Root & Double-Entry Invariants', () => {
     expect(revEntry1.direction).toBe('DEBIT'); // Was CREDIT
 
     expect(origTx.status).toBe('REVERSED');
+
+    // Double reversal must be rejected
+    const secondRev = origTx.createReversal('tx-rev-2', 'idemp-rev-2', 'Second reversal');
+    expect(secondRev.isFailure).toBe(true);
+    expect(secondRev.getError()).toBeInstanceOf(TransactionAlreadyReversedError);
+
+    // Reversing a REVERSAL transaction must be rejected
+    revTx.post();
+    const revOfRev = revTx.createReversal('tx-rev-3', 'idemp-rev-3', 'Reverse reversal');
+    expect(revOfRev.isFailure).toBe(true);
+    expect(revOfRev.getError()).toBeInstanceOf(CannotReverseReversalError);
   });
 });

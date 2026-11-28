@@ -8,6 +8,7 @@ COPY package*.json tsconfig*.json ./
 RUN npm ci
 
 COPY src/ ./src/
+COPY public/ ./public/
 RUN npm run build
 RUN npm prune --production
 
@@ -22,6 +23,7 @@ RUN addgroup -S aegis && adduser -S aegis -G aegis
 COPY --from=builder /usr/src/app/package*.json ./
 COPY --from=builder /usr/src/app/node_modules ./node_modules
 COPY --from=builder /usr/src/app/dist ./dist
+COPY --from=builder /usr/src/app/public ./public
 
 USER aegis
 

@@ -121,6 +121,9 @@ This starts PostgreSQL 16 and AegisLedger API server:
 ```bash
 docker compose up --build
 ```
+Then open the Interactive Test Workbench in your browser:
+- **Workbench UI**: `http://localhost:3000/` or `http://localhost:3000/workbench`
+- **Health Check**: `http://localhost:3000/health`
 
 ### 3. Local Development (Node.js 20+)
 ```bash
@@ -155,6 +158,13 @@ npm run test:concurrency  # Tests 50 parallel opposing transfers for deadlocks &
 ---
 
 ## 📡 REST API Reference
+All endpoints are mounted under `/v1` (and aliased under `/api/v1`).
+
+### 0. Create & List Accounts / List Transactions / Health
+- **Health Check (PostgreSQL `SELECT 1`)**: `GET /health`
+- **Create Account**: `POST /v1/accounts` (`code`, `name`, `type`, `currency`, optional `initialBalance`, `allowNegativeBalance`)
+- **List Accounts & Trial Balance**: `GET /v1/accounts` (returns `accounts`, `totalDebits`, `totalCredits`, `isBalanced`, `byCurrency`)
+- **List Recent Transactions**: `GET /v1/transactions?limit=50` (returns `transactions` with `entries` and `isReversed`)
 
 ### 1. Post a Double-Entry Transaction
 **Endpoint**: `POST /v1/transactions`  

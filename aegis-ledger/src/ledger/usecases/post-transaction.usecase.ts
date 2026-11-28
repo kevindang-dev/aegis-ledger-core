@@ -7,7 +7,14 @@ import { Currency } from '../domain/value-objects/currency.vo.js';
 import { Money } from '../domain/value-objects/money.vo.js';
 import { Entry } from '../domain/entities/entry.entity.js';
 import { Transaction } from '../domain/entities/transaction.entity.js';
-import { AccountNotFoundError, AccountFrozenError, DuplicateTransactionError } from '../domain/exceptions/ledger.exceptions.js';
+import {
+  AccountNotFoundError,
+  AccountFrozenError,
+  DuplicateTransactionError,
+  IdempotencyConflictError,
+  ConcurrentIdempotencyRequestError,
+  ValidationDomainError,
+} from '../domain/exceptions/ledger.exceptions.js';
 
 export class PostTransactionUseCase {
   constructor(
@@ -15,24 +22,38 @@ export class PostTransactionUseCase {
     private readonly idempotencyStore: IIdempotencyStore
   ) {}
 
+  private computeRequestHash(input: PostTransactionInput): string {
+    const canonicalPayload = {
+      description: input.description.trim(),
+      entries: input.entries.map((e) => ({
+        accountId: e.accountId.trim(),
+        direction: e.direction,
+        amount: e.amount.trim(),
+        currency: e.currency.trim().toUpperCase(),
+        description: e.description?.trim() ?? null,
+      })),
+    };
+    return createHash('sha256').update(JSON.stringify(canonicalPayload)).digest('hex');
+  }
+
   public async execute(input: PostTransactionInput): Promise<Result<PostTransactionOutput, Error>> {
-    const requestHash = createHash('sha256')
-      .update(JSON.stringify(input))
-      .digest('hex');
+    const requestHash = this.computeRequestHash(input);
 
     // 1. Idempotency Check & Lock Acquisition
     const acquireResult = await this.idempotencyStore.acquire(input.idempotencyKey, requestHash);
     if (acquireResult === 'EXISTS') {
       const existing = await this.idempotencyStore.get(input.idempotencyKey);
-      if (existing) {
-        if (existing.status === 'COMPLETED' && existing.responsePayload) {
-          return Result.ok(existing.responsePayload as PostTransactionOutput);
-        }
-        if (existing.status === 'PROCESSING') {
-          return Result.fail(
-            new Error(`Concurrent request in progress for idempotency key: ${input.idempotencyKey}`)
-          );
-        }
+      if (!existing) {
+        return Result.fail(new ConcurrentIdempotencyRequestError(input.idempotencyKey));
+      }
+      if (existing.requestHash !== requestHash) {
+        return Result.fail(new IdempotencyConflictError(input.idempotencyKey));
+      }
+      if (existing.status === 'COMPLETED' && existing.responsePayload) {
+        return Result.ok(existing.responsePayload as PostTransactionOutput);
+      }
+      if (existing.status === 'PROCESSING') {
+        return Result.fail(new ConcurrentIdempotencyRequestError(input.idempotencyKey));
       }
       return Result.fail(new DuplicateTransactionError(input.idempotencyKey));
     }
@@ -46,13 +67,13 @@ export class PostTransactionUseCase {
         const rawEntry = input.entries[i]!;
         const currencyRes = Currency.create(rawEntry.currency);
         if (currencyRes.isFailure) {
-          await this.idempotencyStore.fail(input.idempotencyKey, currencyRes.getError().message);
+          await this.safeFailIdempotency(input.idempotencyKey, currencyRes.getError().message);
           return Result.fail(currencyRes.getError());
         }
 
         const moneyRes = Money.create(rawEntry.amount, currencyRes.getValue());
         if (moneyRes.isFailure) {
-          await this.idempotencyStore.fail(input.idempotencyKey, moneyRes.getError().message);
+          await this.safeFailIdempotency(input.idempotencyKey, moneyRes.getError().message);
           return Result.fail(moneyRes.getError());
         }
 
@@ -69,7 +90,7 @@ export class PostTransactionUseCase {
         );
 
         if (entryRes.isFailure) {
-          await this.idempotencyStore.fail(input.idempotencyKey, entryRes.getError().message);
+          await this.safeFailIdempotency(input.idempotencyKey, entryRes.getError().message);
           return Result.fail(entryRes.getError());
         }
 
@@ -89,15 +110,15 @@ export class PostTransactionUseCase {
       );
 
       if (txResult.isFailure) {
-        await this.idempotencyStore.fail(input.idempotencyKey, txResult.getError().message);
+        await this.safeFailIdempotency(input.idempotencyKey, txResult.getError().message);
         return Result.fail(txResult.getError());
       }
 
       const transaction = txResult.getValue();
 
       // 4. Atomic Execution inside Unit of Work with Canonical Lock Ordering
-      const output = await this.unitOfWork.execute(async ({ ledgerRepo }) => {
-        // Collect distinct account IDs and sort them to PREVENT DEADLOCKS
+      const output = await this.unitOfWork.execute(async ({ ledgerRepo, idempotencyStore }) => {
+        // Collect distinct account IDs and sort them deterministically to PREVENT DEADLOCKS
         const uniqueAccountIds = Array.from(new Set(entries.map((e) => e.accountId))).sort();
 
         // Pessimistic Locking: SELECT ... FOR UPDATE ordered by account ID
@@ -132,7 +153,8 @@ export class PostTransactionUseCase {
 
         // Persist: Append-Only Transaction & Entries + Update Account Balances
         await ledgerRepo.saveTransaction(transaction);
-        for (const acc of accountMap.values()) {
+        for (const accountId of uniqueAccountIds) {
+          const acc = accountMap.get(accountId)!;
           await ledgerRepo.updateAccountBalance(acc);
         }
 
@@ -156,16 +178,36 @@ export class PostTransactionUseCase {
           entries: formattedEntries,
         };
 
+        // 5. Complete Idempotency record atomically within the same DB transaction
+        await idempotencyStore.complete(input.idempotencyKey, finalOutput, transaction.id);
+
         return finalOutput;
       });
 
-      // 5. Complete Idempotency record with immutable output
-      await this.idempotencyStore.complete(input.idempotencyKey, output, transaction.id);
-
       return Result.ok(output);
     } catch (error) {
-      await this.idempotencyStore.fail(input.idempotencyKey, (error as Error).message);
-      return Result.fail(error as Error);
+      const mappedErr = this.mapDatabaseError(error as Error, input.idempotencyKey);
+      await this.safeFailIdempotency(input.idempotencyKey, mappedErr.message);
+      return Result.fail(mappedErr);
     }
+  }
+
+  private async safeFailIdempotency(key: string, reason: string): Promise<void> {
+    try {
+      await this.idempotencyStore.fail(key, reason);
+    } catch {
+      // Preserve original domain/execution error if idempotency fail update errors out
+    }
+  }
+
+  private mapDatabaseError(err: Error, idempotencyKey: string): Error {
+    const pgCode = (err as { code?: string }).code;
+    if (pgCode === '23505') {
+      return new DuplicateTransactionError(idempotencyKey);
+    }
+    if (pgCode === '22P02') {
+      return new ValidationDomainError(`Invalid identifier syntax: ${err.message}`);
+    }
+    return err;
   }
 }

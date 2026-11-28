@@ -1,5 +1,6 @@
 import { ValueObject } from '../../../common/domain/value-object.js';
 import { Result } from '../../../common/domain/result.js';
+import { ValidationDomainError } from '../exceptions/ledger.exceptions.js';
 
 interface CurrencyProps {
   code: string;
@@ -41,14 +42,18 @@ export class Currency extends ValueObject<CurrencyProps> {
   public static create(code: string, decimals?: number): Result<Currency> {
     const normalizedCode = code.trim().toUpperCase();
     if (!/^[A-Z]{3,5}$/.test(normalizedCode)) {
-      return Result.fail(new Error(`Invalid currency code format: "${code}". Must be 3-5 uppercase letters.`));
+      return Result.fail(
+        new ValidationDomainError(`Invalid currency code format: "${code}". Must be 3-5 uppercase letters.`)
+      );
     }
 
     const defaultDecimals = SUPPORTED_CURRENCIES[normalizedCode] ?? 2;
     const finalDecimals = decimals !== undefined ? decimals : defaultDecimals;
 
-    if (finalDecimals < 0 || finalDecimals > 18) {
-      return Result.fail(new Error(`Invalid currency decimals: ${finalDecimals}. Must be between 0 and 18.`));
+    if (!Number.isInteger(finalDecimals) || finalDecimals < 0 || finalDecimals > 18) {
+      return Result.fail(
+        new ValidationDomainError(`Invalid currency decimals: ${finalDecimals}. Must be an integer between 0 and 18.`)
+      );
     }
 
     return Result.ok(new Currency({ code: normalizedCode, decimals: finalDecimals }));

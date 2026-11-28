@@ -56,6 +56,55 @@ export class TransactionAlreadyPostedError extends DomainError {
 export class CurrencyMismatchError extends DomainError {
   public readonly code = 'CURRENCY_MISMATCH';
   constructor(expected: string, received: string) {
-    super(`Currency mismatch: expected ${expected}, but received ${received}. Multi-currency entries must balance per currency.`);
+    super(`Currency mismatch (mismatched currencies): expected ${expected}, but received ${received}. Multi-currency entries must balance per currency.`);
+  }
+}
+
+export class ValidationDomainError extends DomainError {
+  public readonly code = 'VALIDATION_ERROR';
+  constructor(message: string) {
+    super(message);
+  }
+}
+
+export class IdempotencyConflictError extends DomainError {
+  public readonly code = 'IDEMPOTENCY_CONFLICT';
+  constructor(idempotencyKey: string) {
+    super(`Idempotency key "${idempotencyKey}" was already used with a different request payload.`);
+  }
+}
+
+export class ConcurrentIdempotencyRequestError extends DomainError {
+  public readonly code = 'IDEMPOTENCY_IN_PROGRESS';
+  constructor(idempotencyKey: string) {
+    super(`Concurrent request in progress for idempotency key: ${idempotencyKey}`);
+  }
+}
+
+export class TransactionNotFoundError extends DomainError {
+  public readonly code = 'TRANSACTION_NOT_FOUND';
+  constructor(transactionId: string) {
+    super(`Transaction not found with ID: ${transactionId}`);
+  }
+}
+
+export class TransactionAlreadyReversedError extends DomainError {
+  public readonly code = 'TRANSACTION_ALREADY_REVERSED';
+  constructor(transactionId: string) {
+    super(`Transaction ${transactionId} has already been reversed and cannot be reversed again.`);
+  }
+}
+
+export class CannotReverseReversalError extends DomainError {
+  public readonly code = 'CANNOT_REVERSE_REVERSAL';
+  constructor(transactionId: string) {
+    super(`Transaction ${transactionId} is itself a REVERSAL entry and cannot be reversed.`);
+  }
+}
+
+export class DuplicateAccountCodeError extends DomainError {
+  public readonly code = 'DUPLICATE_ACCOUNT_CODE';
+  constructor(code: string) {
+    super(`Account with code "${code}" already exists.`);
   }
 }

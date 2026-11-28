@@ -17,6 +17,9 @@ export abstract class ValueObject<T> {
     if (vo.props === undefined) {
       return false;
     }
-    return JSON.stringify(this.props) === JSON.stringify(vo.props);
+    return (
+      JSON.stringify(this.props, (_k, v) => (typeof v === 'bigint' ? v.toString() : v)) ===
+      JSON.stringify(vo.props, (_k, v) => (typeof v === 'bigint' ? v.toString() : v))
+    );
   }
 }

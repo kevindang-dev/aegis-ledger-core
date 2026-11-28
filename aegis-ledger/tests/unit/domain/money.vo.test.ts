@@ -78,4 +78,18 @@ describe('Money Value Object', () => {
     expect(shares[1]?.amount).toBe(33n);
     expect(shares[2]?.amount).toBe(33n);
   });
+
+  it('should reject empty, hex, or malformed string amounts', () => {
+    expect(Money.create('', USD).isFailure).toBe(true);
+    expect(Money.create('   ', USD).isFailure).toBe(true);
+    expect(Money.create('0x10', USD).isFailure).toBe(true);
+    expect(Money.fromDecimal('12.-34', USD).isFailure).toBe(true);
+    expect(Money.fromDecimal('', USD).isFailure).toBe(true);
+  });
+
+  it('should handle ValueObject equality safely even with bigint props', () => {
+    const m1 = Money.create(500n, USD).getValue();
+    const m2 = Money.create(500n, USD).getValue();
+    expect(m1.equals(m2)).toBe(true);
+  });
 });

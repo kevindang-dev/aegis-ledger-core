@@ -1,5 +1,5 @@
 import pg from 'pg';
-import { ILedgerRepository } from '../../usecases/ports/ledger-repository.port.js';
+import { ILedgerRepository, LedgerTotals, CurrencyTotals } from '../../usecases/ports/ledger-repository.port.js';
 import { Account, AccountType, AccountStatus } from '../../domain/entities/account.entity.js';
 import { Transaction, TransactionStatus, TransactionType } from '../../domain/entities/transaction.entity.js';
 import { Entry, EntryDirection } from '../../domain/entities/entry.entity.js';
@@ -43,6 +43,12 @@ interface EntryRow {
   created_at: Date;
 }
 
+interface CurrencyTotalRow {
+  currency: string;
+  total_debits: string;
+  total_credits: string;
+}
+
 export class PostgresLedgerRepository implements ILedgerRepository {
   constructor(private readonly client: pg.PoolClient | pg.Pool) {}
 
@@ -55,6 +61,21 @@ export class PostgresLedgerRepository implements ILedgerRepository {
     `;
 
     const res = await this.client.query<AccountRow>(query, [id]);
+    if (res.rows.length === 0) {
+      return null;
+    }
+
+    return this.mapToAccountEntity(res.rows[0]!);
+  }
+
+  public async findAccountByCode(code: string): Promise<Account | null> {
+    const query = `
+      SELECT id, code, name, type, currency, balance, status, allow_negative_balance, version, created_at, updated_at
+      FROM accounts
+      WHERE code = $1
+    `;
+
+    const res = await this.client.query<AccountRow>(query, [code.trim().toUpperCase()]);
     if (res.rows.length === 0) {
       return null;
     }
@@ -79,6 +100,17 @@ export class PostgresLedgerRepository implements ILedgerRepository {
     `;
 
     const res = await this.client.query<AccountRow>(query, [sortedIds]);
+    return res.rows.map((row) => this.mapToAccountEntity(row));
+  }
+
+  public async listAccounts(): Promise<Account[]> {
+    const query = `
+      SELECT id, code, name, type, currency, balance, status, allow_negative_balance, version, created_at, updated_at
+      FROM accounts
+      ORDER BY code ASC, created_at ASC
+    `;
+
+    const res = await this.client.query<AccountRow>(query);
     return res.rows.map((row) => this.mapToAccountEntity(row));
   }
 
@@ -134,7 +166,7 @@ export class PostgresLedgerRepository implements ILedgerRepository {
   }
 
   public async saveTransaction(transaction: Transaction): Promise<void> {
-    // 1. Insert Transaction Header
+    // 1. Insert or update Transaction Header status
     const txQuery = `
       INSERT INTO transactions (
         id, idempotency_key, type, status, description, reverses_transaction_id, posted_at, created_at
@@ -177,10 +209,11 @@ export class PostgresLedgerRepository implements ILedgerRepository {
     }
   }
 
-  public async findTransactionById(id: string): Promise<Transaction | null> {
+  public async findTransactionById(id: string, lock: boolean = false): Promise<Transaction | null> {
     const txRes = await this.client.query<TransactionRow>(
       `SELECT id, idempotency_key, type, status, description, reverses_transaction_id, posted_at, created_at
-       FROM transactions WHERE id = $1`,
+       FROM transactions WHERE id = $1
+       ${lock ? 'FOR UPDATE' : ''}`,
       [id]
     );
 
@@ -199,8 +232,95 @@ export class PostgresLedgerRepository implements ILedgerRepository {
       [id]
     );
 
+    return this.mapToTransactionEntity(txRow, entriesRes.rows);
+  }
+
+  public async findTransactionByIdempotencyKey(key: string): Promise<Transaction | null> {
+    const txRes = await this.client.query<TransactionRow>(
+      `SELECT id FROM transactions WHERE idempotency_key = $1`,
+      [key]
+    );
+
+    if (txRes.rows.length === 0) {
+      return null;
+    }
+
+    return this.findTransactionById(txRes.rows[0]!.id);
+  }
+
+  public async listTransactions(limit: number = 50): Promise<Transaction[]> {
+    const txRes = await this.client.query<TransactionRow>(
+      `SELECT id, idempotency_key, type, status, description, reverses_transaction_id, posted_at, created_at
+       FROM transactions
+       ORDER BY created_at DESC, posted_at DESC NULLS LAST
+       LIMIT $1`,
+      [limit]
+    );
+
+    if (txRes.rows.length === 0) {
+      return [];
+    }
+
+    const txIds = txRes.rows.map((r) => r.id);
+    const entriesRes = await this.client.query<EntryRow>(
+      `SELECT e.id, e.transaction_id, e.account_id, e.direction, e.amount, e.sequence, e.description, e.created_at, a.currency
+       FROM entries e
+       JOIN accounts a ON e.account_id = a.id
+       WHERE e.transaction_id = ANY($1)
+       ORDER BY e.transaction_id ASC, e.sequence ASC`,
+      [txIds]
+    );
+
+    const entriesByTx = new Map<string, EntryRow[]>();
+    for (const row of entriesRes.rows) {
+      const list = entriesByTx.get(row.transaction_id) ?? [];
+      list.push(row);
+      entriesByTx.set(row.transaction_id, list);
+    }
+
+    return txRes.rows.map((txRow) =>
+      this.mapToTransactionEntity(txRow, entriesByTx.get(txRow.id) ?? [])
+    );
+  }
+
+  public async getLedgerTotals(): Promise<LedgerTotals> {
+    const res = await this.client.query<CurrencyTotalRow>(
+      `SELECT
+         a.currency,
+         COALESCE(SUM(CASE WHEN e.direction = 'DEBIT' THEN e.amount ELSE 0 END), 0)::TEXT AS total_debits,
+         COALESCE(SUM(CASE WHEN e.direction = 'CREDIT' THEN e.amount ELSE 0 END), 0)::TEXT AS total_credits
+       FROM entries e
+       JOIN accounts a ON e.account_id = a.id
+       GROUP BY a.currency
+       ORDER BY a.currency ASC`
+    );
+
+    let totalDebits = 0n;
+    let totalCredits = 0n;
+    const byCurrency: CurrencyTotals[] = [];
+
+    for (const row of res.rows) {
+      const debits = BigInt(row.total_debits);
+      const credits = BigInt(row.total_credits);
+      totalDebits += debits;
+      totalCredits += credits;
+      byCurrency.push({
+        currency: row.currency,
+        totalDebits: debits,
+        totalCredits: credits,
+      });
+    }
+
+    return {
+      totalDebits,
+      totalCredits,
+      byCurrency,
+    };
+  }
+
+  private mapToTransactionEntity(txRow: TransactionRow, entryRows: EntryRow[]): Transaction {
     const entries: Entry[] = [];
-    for (const er of entriesRes.rows) {
+    for (const er of entryRows) {
       const currency = Currency.create(er.currency!).getValue();
       const money = Money.create(BigInt(er.amount), currency).getValue();
       const entryRes = Entry.create(
@@ -233,19 +353,6 @@ export class PostgresLedgerRepository implements ILedgerRepository {
     );
 
     return tx.getValue();
-  }
-
-  public async findTransactionByIdempotencyKey(key: string): Promise<Transaction | null> {
-    const txRes = await this.client.query<TransactionRow>(
-      `SELECT id FROM transactions WHERE idempotency_key = $1`,
-      [key]
-    );
-
-    if (txRes.rows.length === 0) {
-      return null;
-    }
-
-    return this.findTransactionById(txRes.rows[0]!.id);
   }
 
   private mapToAccountEntity(row: AccountRow): Account {

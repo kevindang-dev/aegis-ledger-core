@@ -12,7 +12,7 @@ interface IdempotencyRow {
 }
 
 export class PostgresIdempotencyRepository implements IIdempotencyStore {
-  constructor(private readonly pool: pg.Pool) {}
+  constructor(private readonly client: pg.Pool | pg.PoolClient) {}
 
   public async acquire(
     key: string,
@@ -24,10 +24,18 @@ export class PostgresIdempotencyRepository implements IIdempotencyStore {
     const query = `
       INSERT INTO idempotency_keys (key, request_hash, status, expires_at)
       VALUES ($1, $2, 'PROCESSING', $3)
-      ON CONFLICT (key) DO NOTHING
+      ON CONFLICT (key) DO UPDATE SET
+        request_hash = EXCLUDED.request_hash,
+        status = 'PROCESSING',
+        response_payload = NULL,
+        transaction_id = NULL,
+        error_reason = NULL,
+        created_at = NOW(),
+        expires_at = EXCLUDED.expires_at
+      WHERE idempotency_keys.expires_at < NOW()
     `;
 
-    const res = await this.pool.query(query, [key, requestHash, expiresAt]);
+    const res = await this.client.query(query, [key, requestHash, expiresAt]);
     if (res.rowCount && res.rowCount > 0) {
       return 'ACQUIRED';
     }
@@ -42,7 +50,7 @@ export class PostgresIdempotencyRepository implements IIdempotencyStore {
       WHERE key = $1
     `;
 
-    const res = await this.pool.query<IdempotencyRow>(query, [key]);
+    const res = await this.client.query<IdempotencyRow>(query, [key]);
     if (res.rows.length === 0) {
       return null;
     }
@@ -62,11 +70,11 @@ export class PostgresIdempotencyRepository implements IIdempotencyStore {
   public async complete(key: string, responsePayload: unknown, transactionId?: string): Promise<void> {
     const query = `
       UPDATE idempotency_keys
-      SET status = 'COMPLETED', response_payload = $1, transaction_id = $2
+      SET status = 'COMPLETED', response_payload = $1, transaction_id = $2, error_reason = NULL
       WHERE key = $3
     `;
 
-    await this.pool.query(query, [JSON.stringify(responsePayload), transactionId ?? null, key]);
+    await this.client.query(query, [JSON.stringify(responsePayload), transactionId ?? null, key]);
   }
 
   public async fail(key: string, errorReason: string): Promise<void> {
@@ -76,6 +84,6 @@ export class PostgresIdempotencyRepository implements IIdempotencyStore {
       WHERE key = $2
     `;
 
-    await this.pool.query(query, [errorReason, key]);
+    await this.client.query(query, [errorReason, key]);
   }
 }

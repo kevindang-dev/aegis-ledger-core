@@ -5,6 +5,9 @@ import {
   UnbalancedTransactionError,
   TransactionAlreadyPostedError,
   InvalidEntryError,
+  TransactionAlreadyReversedError,
+  CannotReverseReversalError,
+  ValidationDomainError,
 } from '../exceptions/ledger.exceptions.js';
 
 export type TransactionStatus = 'DRAFT' | 'POSTED' | 'REVERSED';
@@ -100,17 +103,25 @@ export class Transaction extends AggregateRoot<TransactionProps> {
     id: string
   ): Result<Transaction, UnbalancedTransactionError | InvalidEntryError | Error> {
     if (!props.idempotencyKey || props.idempotencyKey.trim().length === 0) {
-      return Result.fail(new Error('Idempotency key is required for all transactions.'));
+      return Result.fail(new ValidationDomainError('Idempotency key is required for all transactions.'));
     }
 
     if (!props.description || props.description.trim().length === 0) {
-      return Result.fail(new Error('Transaction description is required for audit trail.'));
+      return Result.fail(new ValidationDomainError('Transaction description is required for audit trail.'));
     }
 
     if (!props.entries || props.entries.length < 2) {
       return Result.fail(
         new InvalidEntryError('A double-entry transaction must contain at least 2 entries.')
       );
+    }
+
+    for (const entry of props.entries) {
+      if (entry.transactionId !== id) {
+        return Result.fail(
+          new InvalidEntryError(`Entry ${entry.id} belongs to transaction ${entry.transactionId}, expected ${id}.`)
+        );
+      }
     }
 
     // Verify double-entry balance invariant per currency: Sum(DEBITS) === Sum(CREDITS)
@@ -186,10 +197,19 @@ export class Transaction extends AggregateRoot<TransactionProps> {
   public createReversal(
     reversalId: string,
     newIdempotencyKey: string,
-    reversalDescription?: string
+    reversalDescription?: string,
+    generateEntryId?: () => string
   ): Result<Transaction, Error> {
+    if (this.props.type === 'REVERSAL') {
+      return Result.fail(new CannotReverseReversalError(this.id));
+    }
+
+    if (this.props.status === 'REVERSED') {
+      return Result.fail(new TransactionAlreadyReversedError(this.id));
+    }
+
     if (this.props.status !== 'POSTED') {
-      return Result.fail(new Error(`Cannot reverse transaction ${this.id} that is not POSTED.`));
+      return Result.fail(new ValidationDomainError(`Cannot reverse transaction ${this.id} that is not POSTED.`));
     }
 
     const reversedEntries: Entry[] = [];
@@ -197,6 +217,7 @@ export class Transaction extends AggregateRoot<TransactionProps> {
     for (let i = 0; i < this.props.entries.length; i++) {
       const orig = this.props.entries[i]!;
       const invertedDirection: EntryDirection = orig.direction === 'DEBIT' ? 'CREDIT' : 'DEBIT';
+      const entryId = generateEntryId ? generateEntryId() : `rev-entry-${reversalId}-${i}`;
 
       const entryResult = Entry.create(
         {
@@ -207,7 +228,7 @@ export class Transaction extends AggregateRoot<TransactionProps> {
           sequence: i,
           description: `Reversal of entry ${orig.id} from tx ${this.id}`,
         },
-        `rev-entry-${reversalId}-${i}`
+        entryId
       );
 
       if (entryResult.isFailure) {

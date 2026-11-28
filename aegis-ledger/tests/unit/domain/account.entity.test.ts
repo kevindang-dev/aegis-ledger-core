@@ -111,4 +111,65 @@ describe('Account Entity & Accounting Rules', () => {
     expect(res.isFailure).toBe(true);
     expect(res.getError()).toBeInstanceOf(AccountFrozenError);
   });
+
+  it('should enforce normal-credit balance & overdraft rules for LIABILITY and REVENUE accounts', () => {
+    const liability = Account.create(
+      {
+        code: '2010',
+        name: 'User Wallet',
+        type: 'LIABILITY',
+        currency: USD,
+        allowNegativeBalance: false,
+        initialBalance: Money.create(5000n, USD).getValue(),
+      },
+      'acc-liab'
+    ).getValue();
+
+    // CREDIT increases LIABILITY
+    const creditRes = liability.applyEntry(
+      Entry.create(
+        {
+          transactionId: 'tx-1',
+          accountId: 'acc-liab',
+          direction: 'CREDIT',
+          amount: Money.create(2000n, USD).getValue(),
+          sequence: 0,
+        },
+        'e-1'
+      ).getValue()
+    );
+    expect(creditRes.isSuccess).toBe(true);
+    expect(liability.balance.amount).toBe(7000n);
+
+    // DEBIT exceeding balance fails overdraft check
+    const debitOverdraft = liability.applyEntry(
+      Entry.create(
+        {
+          transactionId: 'tx-2',
+          accountId: 'acc-liab',
+          direction: 'DEBIT',
+          amount: Money.create(8000n, USD).getValue(),
+          sequence: 0,
+        },
+        'e-2'
+      ).getValue()
+    );
+    expect(debitOverdraft.isFailure).toBe(true);
+    expect(debitOverdraft.getError()).toBeInstanceOf(InsufficientFundsError);
+  });
+
+  it('should reject negative initial balance when allowNegativeBalance is false', () => {
+    const res = Account.create(
+      {
+        code: '1090',
+        name: 'Invalid Cash',
+        type: 'ASSET',
+        currency: USD,
+        allowNegativeBalance: false,
+        initialBalance: Money.create(-100n, USD).getValue(),
+      },
+      'acc-neg'
+    );
+    expect(res.isFailure).toBe(true);
+  });
 });

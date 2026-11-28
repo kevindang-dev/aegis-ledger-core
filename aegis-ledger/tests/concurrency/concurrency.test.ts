@@ -3,8 +3,9 @@ import { Currency } from '../../src/ledger/domain/value-objects/currency.vo.js';
 import { Money } from '../../src/ledger/domain/value-objects/money.vo.js';
 import { Account } from '../../src/ledger/domain/entities/account.entity.js';
 import { PostTransactionUseCase } from '../../src/ledger/usecases/post-transaction.usecase.js';
-import { ILedgerRepository } from '../../src/ledger/usecases/ports/ledger-repository.port.js';
-import { IUnitOfWork } from '../../src/ledger/usecases/ports/unit-of-work.port.js';
+import { ReverseTransactionUseCase } from '../../src/ledger/usecases/reverse-transaction.usecase.js';
+import { ILedgerRepository, LedgerTotals } from '../../src/ledger/usecases/ports/ledger-repository.port.js';
+import { IUnitOfWork, UnitOfWorkRepositories } from '../../src/ledger/usecases/ports/unit-of-work.port.js';
 import { IIdempotencyStore, IdempotencyRecord } from '../../src/ledger/usecases/ports/idempotency-store.port.js';
 import { Transaction } from '../../src/ledger/domain/entities/transaction.entity.js';
 
@@ -12,63 +13,119 @@ import { Transaction } from '../../src/ledger/domain/entities/transaction.entity
 class SimulatedPostgresRepository implements ILedgerRepository {
   public accounts = new Map<string, Account>();
   public transactions = new Map<string, Transaction>();
-  private accountLocks = new Map<string, Promise<void>>();
 
   async findAccountById(id: string): Promise<Account | null> {
-    return this.accounts.get(id) ?? null;
+    const acc = this.accounts.get(id);
+    return acc ? this.cloneAccount(acc) : null;
+  }
+
+  async findAccountByCode(code: string): Promise<Account | null> {
+    for (const acc of this.accounts.values()) {
+      if (acc.code === code.toUpperCase()) return this.cloneAccount(acc);
+    }
+    return null;
   }
 
   // Simulates Postgres `SELECT ... FOR UPDATE` with canonical lock order
-  async findAccountsByIds(ids: string[], lock: boolean = false): Promise<Account[]> {
-    if (lock) {
-      // Canonical ordering by ID prevents cyclic deadlock
-      const sortedIds = [...new Set(ids)].sort();
-      for (const id of sortedIds) {
-        while (this.accountLocks.has(id)) {
-          await this.accountLocks.get(id);
-        }
-      }
-    }
-
+  async findAccountsByIds(ids: string[]): Promise<Account[]> {
+    const sortedIds = [...new Set(ids)].sort();
     const results: Account[] = [];
-    for (const id of ids) {
+    for (const id of sortedIds) {
       const acc = this.accounts.get(id);
-      if (acc) results.push(acc);
+      if (acc) results.push(this.cloneAccount(acc));
     }
     return results;
   }
 
+  async listAccounts(): Promise<Account[]> {
+    return Array.from(this.accounts.values()).map((a) => this.cloneAccount(a));
+  }
+
   async saveAccount(account: Account): Promise<void> {
-    this.accounts.set(account.id, account);
+    this.accounts.set(account.id, this.cloneAccount(account));
   }
 
   async updateAccountBalance(account: Account): Promise<void> {
-    this.accounts.set(account.id, account);
+    this.accounts.set(account.id, this.cloneAccount(account));
   }
 
   async saveTransaction(transaction: Transaction): Promise<void> {
-    this.transactions.set(transaction.id, transaction);
+    this.transactions.set(transaction.id, this.cloneTransaction(transaction));
   }
 
   async findTransactionById(id: string): Promise<Transaction | null> {
-    return this.transactions.get(id) ?? null;
+    const tx = this.transactions.get(id);
+    return tx ? this.cloneTransaction(tx) : null;
   }
 
   async findTransactionByIdempotencyKey(key: string): Promise<Transaction | null> {
     for (const tx of this.transactions.values()) {
-      if (tx.idempotencyKey === key) return tx;
+      if (tx.idempotencyKey === key) return this.cloneTransaction(tx);
     }
     return null;
+  }
+
+  async listTransactions(limit: number = 50): Promise<Transaction[]> {
+    return Array.from(this.transactions.values()).slice(0, limit).map((t) => this.cloneTransaction(t));
+  }
+
+  async getLedgerTotals(): Promise<LedgerTotals> {
+    let totalDebits = 0n;
+    let totalCredits = 0n;
+    for (const tx of this.transactions.values()) {
+      for (const e of tx.entries) {
+        if (e.direction === 'DEBIT') totalDebits += e.amount.amount;
+        else totalCredits += e.amount.amount;
+      }
+    }
+    return { totalDebits, totalCredits, byCurrency: [] };
+  }
+
+  private cloneAccount(acc: Account): Account {
+    return Account.create(
+      {
+        code: acc.code,
+        name: acc.name,
+        type: acc.type,
+        currency: acc.currency,
+        initialBalance: acc.balance,
+        status: acc.status,
+        allowNegativeBalance: acc.allowNegativeBalance,
+        version: acc.version,
+        createdAt: acc.createdAt,
+        updatedAt: acc.updatedAt,
+      },
+      acc.id
+    ).getValue();
+  }
+
+  private cloneTransaction(tx: Transaction): Transaction {
+    return Transaction.create(
+      {
+        idempotencyKey: tx.idempotencyKey,
+        description: tx.description,
+        type: tx.type,
+        reversesTransactionId: tx.reversesTransactionId,
+        entries: [...tx.entries],
+        status: tx.status,
+        postedAt: tx.postedAt,
+        createdAt: tx.createdAt,
+      },
+      tx.id
+    ).getValue();
   }
 }
 
 class SimulatedUnitOfWork implements IUnitOfWork {
   private queue: Promise<void> = Promise.resolve();
 
-  constructor(private readonly repo: SimulatedPostgresRepository) {}
+  constructor(
+    private readonly repo: SimulatedPostgresRepository,
+    private readonly idempStore: IIdempotencyStore
+  ) {}
 
-  async execute<T>(work: (repos: { ledgerRepo: ILedgerRepository }) => Promise<T>): Promise<T> {
-    // Linearize concurrent transactions to simulate database serialization
+  async execute<T>(work: (repos: UnitOfWorkRepositories) => Promise<T>): Promise<T> {
+    // Linearize concurrent transactions to simulate database row-lock serialization
     const current = this.queue;
     let release: () => void = () => {};
     this.queue = new Promise<void>((resolve) => {
@@ -77,7 +134,7 @@ class SimulatedUnitOfWork implements IUnitOfWork {
 
     await current;
     try {
-      return await work({ ledgerRepo: this.repo });
+      return await work({ ledgerRepo: this.repo, idempotencyStore: this.idempStore });
     } finally {
       release();
     }
@@ -123,12 +180,10 @@ describe('Concurrency & Race-Condition Defense (Double-Spending Prevention)', ()
 
   it('should maintain strict conservation of money under concurrent bidirectional load', async () => {
     const repo = new SimulatedPostgresRepository();
-    const uow = new SimulatedUnitOfWork(repo);
     const idempStore = new MemoryIdempotencyStore();
+    const uow = new SimulatedUnitOfWork(repo, idempStore);
     const useCase = new PostTransactionUseCase(uow, idempStore);
 
-    // Initialize two asset accounts with $500.00 each (50,000 cents)
-    // Both allow negative balance so all 50 transfers succeed
     const accA = Account.create(
       {
         code: '1010-A',
@@ -157,11 +212,8 @@ describe('Concurrency & Race-Condition Defense (Double-Spending Prevention)', ()
     await repo.saveAccount(accB);
 
     const initialTotal = accA.balance.amount + accB.balance.amount;
-    expect(initialTotal).toBe(100000n); // $1,000.00 total system money
+    expect(initialTotal).toBe(100000n);
 
-    // Dispatch 50 concurrent opposing transfers:
-    // Even indices: A -> B ($10.00)
-    // Odd indices:  B -> A ($10.00)
     const promises: Promise<unknown>[] = [];
     for (let i = 0; i < 50; i++) {
       const isEven = i % 2 === 0;
@@ -173,18 +225,8 @@ describe('Concurrency & Race-Condition Defense (Double-Spending Prevention)', ()
           idempotencyKey: `concurrent-tx-${i}`,
           description: `Concurrent transfer #${i}`,
           entries: [
-            {
-              accountId: fromAcc,
-              direction: 'CREDIT', // Credit decreases asset
-              amount: '1000', // $10.00
-              currency: 'USD',
-            },
-            {
-              accountId: toAcc,
-              direction: 'DEBIT', // Debit increases asset
-              amount: '1000', // $10.00
-              currency: 'USD',
-            },
+            { accountId: fromAcc, direction: 'CREDIT', amount: '1000', currency: 'USD' },
+            { accountId: toAcc, direction: 'DEBIT', amount: '1000', currency: 'USD' },
           ],
         })
       );
@@ -193,19 +235,135 @@ describe('Concurrency & Race-Condition Defense (Double-Spending Prevention)', ()
     const results = await Promise.all(promises);
     expect(results.length).toBe(50);
 
-    // Verify all 50 succeeded
     for (const res of results as { isSuccess: boolean }[]) {
       expect(res.isSuccess).toBe(true);
     }
 
-    // Verify Conservation of Money Invariant:
-    // Total system funds must exactly equal initial total funds!
     const finalAccA = (await repo.findAccountById('acc-A'))!;
     const finalAccB = (await repo.findAccountById('acc-B'))!;
 
     const finalTotal = finalAccA.balance.amount + finalAccB.balance.amount;
-    expect(finalTotal).toBe(initialTotal); // 100,000 cents ($1,000.00)
-    expect(finalAccA.balance.amount).toBe(50000n); // 25 out, 25 in = net zero
-    expect(finalAccB.balance.amount).toBe(50000n); // 25 in, 25 out = net zero
+    expect(finalTotal).toBe(initialTotal);
+    expect(finalAccA.balance.amount).toBe(50000n);
+    expect(finalAccB.balance.amount).toBe(50000n);
+  });
+
+  it('should prevent Double-Spend attack when 10 concurrent withdrawals exceed account balance', async () => {
+    const repo = new SimulatedPostgresRepository();
+    const idempStore = new MemoryIdempotencyStore();
+    const uow = new SimulatedUnitOfWork(repo, idempStore);
+    const useCase = new PostTransactionUseCase(uow, idempStore);
+
+    // User A has $100.00 (10,000 cents), overdraft prohibited
+    await repo.saveAccount(
+      Account.create(
+        {
+          code: '2010-A',
+          name: 'User A Wallet',
+          type: 'LIABILITY',
+          currency: USD,
+          allowNegativeBalance: false,
+          initialBalance: Money.create(10000n, USD).getValue(),
+        },
+        'wallet-a'
+      ).getValue()
+    );
+
+    await repo.saveAccount(
+      Account.create(
+        {
+          code: '2010-B',
+          name: 'User B Wallet',
+          type: 'LIABILITY',
+          currency: USD,
+          allowNegativeBalance: false,
+          initialBalance: Money.create(0n, USD).getValue(),
+        },
+        'wallet-b'
+      ).getValue()
+    );
+
+    // Fire 10 simultaneous $20.00 withdrawals (total $200.00 attempted against $100.00 balance)
+    const results = await Promise.all(
+      Array.from({ length: 10 }, (_, idx) =>
+        useCase.execute({
+          idempotencyKey: `double-spend-${idx}`,
+          description: `Concurrent withdrawal #${idx}`,
+          entries: [
+            { accountId: 'wallet-a', direction: 'DEBIT', amount: '2000', currency: 'USD' },
+            { accountId: 'wallet-b', direction: 'CREDIT', amount: '2000', currency: 'USD' },
+          ],
+        })
+      )
+    );
+
+    const successes = results.filter((r) => r.isSuccess);
+    const failures = results.filter((r) => r.isFailure);
+
+    expect(successes.length).toBe(5);
+    expect(failures.length).toBe(5);
+
+    const finalA = (await repo.findAccountById('wallet-a'))!;
+    const finalB = (await repo.findAccountById('wallet-b'))!;
+    expect(finalA.balance.amount).toBe(0n);
+    expect(finalB.balance.amount).toBe(10000n);
+  });
+
+  it('should allow only one reversal under 5 concurrent reversal requests on the same transaction', async () => {
+    const repo = new SimulatedPostgresRepository();
+    const idempStore = new MemoryIdempotencyStore();
+    const uow = new SimulatedUnitOfWork(repo, idempStore);
+    const postUseCase = new PostTransactionUseCase(uow, idempStore);
+    const reverseUseCase = new ReverseTransactionUseCase(uow, idempStore);
+
+    await repo.saveAccount(
+      Account.create(
+        {
+          code: '2010-A',
+          name: 'Wallet A',
+          type: 'LIABILITY',
+          currency: USD,
+          initialBalance: Money.create(10000n, USD).getValue(),
+        },
+        'wallet-a'
+      ).getValue()
+    );
+    await repo.saveAccount(
+      Account.create(
+        {
+          code: '2010-B',
+          name: 'Wallet B',
+          type: 'LIABILITY',
+          currency: USD,
+          initialBalance: Money.create(0n, USD).getValue(),
+        },
+        'wallet-b'
+      ).getValue()
+    );
+
+    const posted = await postUseCase.execute({
+      idempotencyKey: 'tx-to-reverse-concurrent',
+      description: 'Transfer $50',
+      entries: [
+        { accountId: 'wallet-a', direction: 'DEBIT', amount: '5000', currency: 'USD' },
+        { accountId: 'wallet-b', direction: 'CREDIT', amount: '5000', currency: 'USD' },
+      ],
+    });
+    const txId = posted.getValue().transactionId;
+
+    const revResults = await Promise.all(
+      Array.from({ length: 5 }, (_, idx) =>
+        reverseUseCase.execute({
+          transactionId: txId,
+          reversalIdempotencyKey: `concurrent-rev-${idx}`,
+          reason: `Concurrent reversal ${idx}`,
+        })
+      )
+    );
+
+    expect(revResults.filter((r) => r.isSuccess).length).toBe(1);
+    expect(revResults.filter((r) => r.isFailure).length).toBe(4);
+    expect((await repo.findAccountById('wallet-a'))!.balance.amount).toBe(10000n);
+    expect((await repo.findAccountById('wallet-b'))!.balance.amount).toBe(0n);
   });
 });
